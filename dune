@@ -1,0 +1,5 @@
+(env
+ (dev
+  (flags (:standard -w @a-4-40-41-42-44-48-70)))
+ (release
+  (flags (:standard -w @a-4-40-41-42-44-48-70 -O3))))

@@ -1,0 +1,4 @@
+(library
+ (name mc_models)
+ (public_name ocaml_mc_pricer.models)
+ (libraries ocaml_mc_pricer.rng))

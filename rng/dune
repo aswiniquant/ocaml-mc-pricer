@@ -1,0 +1,3 @@
+(library
+ (name mc_rng)
+ (public_name ocaml_mc_pricer.rng))

@@ -1,0 +1,9 @@
+(test
+ (name test_mc_rng)
+ (modules test_mc_rng)
+ (libraries ocaml_mc_pricer.rng))
+
+(test
+ (name test_mc_models)
+ (modules test_mc_models)
+ (libraries ocaml_mc_pricer.rng ocaml_mc_pricer.models))
