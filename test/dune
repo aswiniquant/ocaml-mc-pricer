@@ -7,3 +7,18 @@
  (name test_mc_models)
  (modules test_mc_models)
  (libraries ocaml_mc_pricer.rng ocaml_mc_pricer.models))
+
+(test
+ (name test_mc_pricing)
+ (modules test_mc_pricing)
+ (libraries ocaml_mc_pricer.rng ocaml_mc_pricer.models ocaml_mc_pricer.pricing))
+
+(test
+ (name test_mc_risk)
+ (modules test_mc_risk)
+ (libraries ocaml_mc_pricer.risk))
+
+(test
+ (name test_mc_report)
+ (modules test_mc_report)
+ (libraries unix mc_risk mc_report))

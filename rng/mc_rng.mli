@@ -19,3 +19,14 @@ val normal : t -> float * t
 
 (** Draw a standard normal variate [z] and its antithetic twin [-z]. *)
 val normal_antithetic : t -> (float * float) * t
+
+(** Gray-code Sobol QMC generator with optional Cranley-Patterson shift and
+    inverse-normal mapping. *)
+module Sobol : sig
+  type t
+
+  val create : dim:int -> shift_seed:int64 option -> (t, string) result
+  val next : t -> float array * t
+  val next_normal : t -> float array * t
+  val norm_ppf : float -> float
+end

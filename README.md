@@ -1,23 +1,49 @@
 # `ocaml-mc-pricer`
 
-Deterministic stochastic process simulation, variance-reduced Monte Carlo derivatives pricing, and analytical benchmarks in OCaml (`>= 5.1.0`, `dune >= 3.16`).
+Institutional-grade stochastic simulation, derivatives pricing, portfolio tail-risk analytics, and deterministic reporting in OCaml.
 
-## Architecture
+## Quantitative Scope & Domain Capabilities
 
-* **`rng/` (`Mc_rng`):** Seeded SplitMix64 generator, deterministic stream splitting (`Mc_rng.split` / `Mc_rng.combine`), and inverse-CDF normal variate generation.
-* **`models/` (`Mc_models`):** Factorized `PROCESS` signatures, explicit validated model parameter records, and zero-allocation `fold_path` trajectory runners for GBM, Heston stochastic volatility, and Merton jump-diffusion.
-* **`pricing/` (`Mc_pricing`):** Closed-form Black-Scholes valuation and Greeks (`bs_price`, `bs_greeks`), Newton-Raphson implied volatility with bisection fallback (`implied_vol_bs`), crude/antithetic/control-variate European pricers, discrete Asian and barrier pricers, Heston/Merton pricers, and common-random-number (CRN) finite-difference Greeks (`fd_greeks_gbm`).
-* **`bin/` (`ocaml-mc-pricer`):** Seeded CLI benchmark comparing analytical Black-Scholes, implied volatility, variance-reduced Monte Carlo estimators, path-dependent payoffs, and CRN finite-difference Greeks.
+* **Stochastic Models (`Mc_models`)**: Factorized `PROCESS` signatures, validated parameter records, and allocation-light path folding across Geometric Brownian Motion (GBM), Heston stochastic volatility, and Merton jump-diffusion dynamics.
+* **Analytical & Monte Carlo Pricing (`Mc_pricing`)**:
+  * Closed-form Black-Scholes valuation and unified Greeks ($\Theta = -\partial V / \partial T$), plus Newton-Raphson implied volatility with bisection fallback.
+  * Variance-reduced Monte Carlo estimators including antithetic variates, control variates, Sobol quasi-Monte Carlo (QMC), and discrete Asian and barrier option pricers.
+  * Common-random-number (CRN) finite-difference Greeks (`fd_greeks_gbm`) for low-variance sensitivity estimation.
+* **Deterministic RNG & Quasi-Monte Carlo (`Mc_rng`)**: Seeded SplitMix64 generator, deterministic stream splitting (`split`) and combining (`combine`), normal variate generation (`normal`, `normal_antithetic`), and Sobol sequences[cite: 1, 5].
+* **Portfolio Tail Risk (`Mc_risk`)**: Multi-leg P&L aggregation (`combine_pnl`), loss-magnitude conversion, and empirical quantile Value-at-Risk (VaR) and Expected Shortfall (Tail CVaR).
+* **Structured Reporting & CLI (`Mc_report` & `bin/main.ml`)**: Deterministic JSON (`to_json`), CSV (`to_csv`), and terminal summary (`format_summary`) outputs with strict validation and CLI flags (`--format text|json|csv`, `--confidence FLOAT`, `--out FILE`).
 
-## Engineering Standards
+## Engineering Architecture
 
-* **Strict warning profile:** Compiled under `--profile=dev` with `(:standard -w @a-4-40-41-42-44-48-70)` and zero compiler warnings.
-* **Explicit validation & `Result` errors:** Invalid parameters or non-convergent numerical solvers return `Error msg` rather than panicking silently.
-* **Deterministic reproducibility:** All random simulations thread explicit `Mc_rng.t` states or seeds.
+```text
+ocaml-mc-pricer/
+├── rng/      # Mc_rng: SplitMix64, stream split/combine, normal & Sobol QMC
+├── models/   # Mc_models: PROCESS signatures, validated params, trajectory folding
+├── pricing/  # Mc_pricing: Black-Scholes, implied vol, variance reduction, CRN Greeks
+├── risk/     # Mc_risk: portfolio P&L combination, empirical VaR & Expected Shortfall
+├── report/   # Mc_report: validated text, JSON, and CSV report formatters
+├── bin/      # ocaml-mc-pricer CLI: pricing benchmarks, risk metrics & report export
+└── test/     # Automated unit and CLI integration test suites (dune runtest)
 
-## Build, Test, and Run
+## Systems & Quality Standards
 
-```bash
+* Strict .mli Boundaries & Result Errors: Explicit module interfaces and Result error propagation on invalid inputs or non-convergent solvers instead of silent panics.
+
+* Zero-Warning Profiles (dev & release): Built cleanly with strict warning flags in dev and -O3 native optimizations ((ocamlopt_flags (:standard -O3))) in release.
+
+* Deterministic Reproducibility & Testing: Explicit RNG state threading and automated unit + CLI integration checks verified via dune runtest.
+
+## Build, Test, and CLI Usage
+
+# Build both development (strict warnings) and release (-O3) profiles
 dune build --profile=dev
+dune build --profile=release
+
+# Run unit and CLI integration tests
 dune runtest
-dune exec -- ocaml-mc-pricer
+
+# Run CLI in text (default), JSON, or CSV export modes
+dune exec ocaml-mc-pricer -- --format text
+dune exec ocaml-mc-pricer -- --format json
+dune exec ocaml-mc-pricer -- --format csv --confidence 0.99 --out risk_report.csv
+

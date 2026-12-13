@@ -1,4 +1,4 @@
 (executable
  (public_name ocaml-mc-pricer)
  (name main)
- (libraries ocaml_mc_pricer.rng ocaml_mc_pricer.models ocaml_mc_pricer.pricing))
+ (libraries unix mc_rng mc_models mc_pricing mc_risk mc_report))

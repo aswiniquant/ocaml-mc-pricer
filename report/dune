@@ -1,0 +1,5 @@
+(library
+ (name mc_report)
+ (public_name ocaml_mc_pricer.report)
+ (modules mc_report)
+ (libraries mc_risk))

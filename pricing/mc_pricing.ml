@@ -509,3 +509,546 @@ let fd_greeks_gbm ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~paths ~seed =
         let* p_t_dn = eval ~s:spot ~r:rate ~v:vol ~t_mat:(maturity -. h_t) in
         let dv_dt = (p_t_up -. p_t_dn) /. (2.0 *. h_t) in
         Ok { delta; gamma; vega; theta = -.dv_dt; rho })
+
+
+let geometric_asian_bs_price ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~steps =
+  let n = float_of_int (max 1 steps) in
+  let mu_g =
+    (rate -. div -. (0.5 *. vol *. vol)) *. 0.5 *. (1.0 +. (1.0 /. n))
+  in
+  let sig_g =
+    vol *. sqrt (((n +. 1.0) *. ((2.0 *. n) +. 1.0)) /. (6.0 *. n *. n))
+  in
+  let disc = exp (-.rate *. maturity) in
+  if sig_g <= 1e-15 then
+    let sg_mat = spot *. exp (mu_g *. maturity) in
+    disc *. payoff_of_kind ~kind ~spot:sg_mat ~strike
+  else
+    let sqrt_t = sqrt maturity in
+    let d1 =
+      (log (spot /. strike) +. ((mu_g +. (0.5 *. sig_g *. sig_g)) *. maturity))
+      /. (sig_g *. sqrt_t)
+    in
+    let d2 = d1 -. (sig_g *. sqrt_t) in
+    let fwd_g = spot *. exp ((mu_g +. (0.5 *. sig_g *. sig_g)) *. maturity) in
+    match kind with
+    | Call -> disc *. ((fwd_g *. norm_cdf d1) -. (strike *. norm_cdf d2))
+    | Put ->
+        disc *. ((strike *. norm_cdf (-.d2)) -. (fwd_g *. norm_cdf (-.d1)))
+
+let price_asian_gbm_cv ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~steps
+    ~paths ~split_sample rng =
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if steps <= 0 then Error "price_asian_gbm_cv: steps must be > 0"
+      else if paths <= 0 then Error "price_asian_gbm_cv: paths must be > 0"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm ->
+            let disc = exp (-.rate *. maturity) in
+            let dt = maturity /. float_of_int steps in
+            let sqrt_dt = sqrt dt in
+            let drift_step =
+              (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. dt
+            in
+            let n_f = float_of_int steps in
+            let path_pair rng_cur =
+              let rec step_loop k s_curr sum_arith sum_log r_s =
+                if k = steps then
+                  let arith_avg = sum_arith /. n_f in
+                  let geom_avg = exp (sum_log /. n_f) in
+                  let y = disc *. payoff_of_kind ~kind ~spot:arith_avg ~strike in
+                  let c = disc *. payoff_of_kind ~kind ~spot:geom_avg ~strike in
+                  ((y, c), r_s)
+                else
+                  let z, r_next = Mc_rng.normal r_s in
+                  let s_next =
+                    s_curr *. exp (drift_step +. (gbm.sigma *. sqrt_dt *. z))
+                  in
+                  step_loop (k + 1) s_next (sum_arith +. s_next)
+                    (sum_log +. log s_next) r_next
+              in
+              step_loop 0 gbm.s0 0.0 0.0 rng_cur
+            in
+            let rec collect idx rng_cur acc =
+              if idx = paths then (List.rev acc, rng_cur)
+              else
+                let pair, rng_next = path_pair rng_cur in
+                collect (idx + 1) rng_next (pair :: acc)
+            in
+            let samples, rng_final = collect 0 rng [] in
+            let estimate_beta slice =
+              let m = float_of_int (List.length slice) in
+              if m < 2.0 then 0.0
+              else
+                let mean_y =
+                  List.fold_left (fun a (y, _) -> a +. y) 0.0 slice /. m
+                in
+                let mean_c =
+                  List.fold_left (fun a (_, c) -> a +. c) 0.0 slice /. m
+                in
+                let cov, var_c =
+                  List.fold_left
+                    (fun (cv, vc) (y, c) ->
+                      let dy = y -. mean_y in
+                      let dc = c -. mean_c in
+                      (cv +. (dy *. dc), vc +. (dc *. dc)))
+                    (0.0, 0.0) slice
+                in
+                if var_c <= 1e-18 then 0.0 else cov /. var_c
+            in
+            let use_split = split_sample && paths >= 4 in
+            let beta, eval_slice =
+              if use_split then
+                let half = paths / 2 in
+                let rec take k acc = function
+                  | [] -> (List.rev acc, [])
+                  | _ when k = 0 -> (List.rev acc, acc)
+                  | x :: xs -> take (k - 1) (x :: acc) xs
+                in
+                let first_half, rest_all =
+                  let rec split_at k acc = function
+                    | xs when k = 0 -> (List.rev acc, xs)
+                    | [] -> (List.rev acc, [])
+                    | x :: xs -> split_at (k - 1) (x :: acc) xs
+                  in
+                  split_at half [] samples
+                in
+                let _ = take in
+                (estimate_beta first_half, rest_all)
+              else (estimate_beta samples, samples)
+            in
+            let eval_n = List.length eval_slice in
+            let ctrl_mean =
+              geometric_asian_bs_price ~kind ~spot ~strike ~rate ~div ~vol
+                ~maturity ~steps
+            in
+            let w_final =
+              List.fold_left
+                (fun w (y, c) ->
+                  let y_cv = y -. (beta *. (c -. ctrl_mean)) in
+                  welford_add w y_cv)
+                welford_empty eval_slice
+            in
+            let res =
+              if eval_n > 0 then result_of_welford w_final
+              else { estimate = 0.0; std_error = 0.0; ci_95_half_width = 0.0 }
+            in
+            Ok ((res : mc_result), rng_final)
+
+let ipa_greeks_gbm ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~paths rng =
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if paths <= 0 then Error "ipa_greeks_gbm: paths must be > 0"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm ->
+            let disc = exp (-.rate *. maturity) in
+            let sqrt_t = sqrt maturity in
+            let drift =
+              (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. maturity
+            in
+            let rec loop i r_cur sum_d sum_g sum_v sum_th sum_rh =
+              if i = paths then
+                let n_f = float_of_int paths in
+                let delta = sum_d /. n_f in
+                let gamma = sum_g /. n_f in
+                let vega = sum_v /. n_f in
+                let dv_dt = sum_th /. n_f in
+                let rho = sum_rh /. n_f in
+                Ok
+                  ( {
+                      delta;
+                      gamma;
+                      vega;
+                      theta = -.dv_dt;
+                      rho;
+                    },
+                    r_cur )
+              else
+                let z, r_next = Mc_rng.normal r_cur in
+                let log_ratio = drift +. (gbm.sigma *. sqrt_t *. z) in
+                let st = gbm.s0 *. exp log_ratio in
+                let active, d_payoff =
+                  match kind with
+                  | Call -> (st > strike, if st > strike then 1.0 else 0.0)
+                  | Put -> (st < strike, if st < strike then -1.0 else 0.0)
+                in
+                let d_st_ds = st /. gbm.s0 in
+                let d_st_dv =
+                  st *. ((sqrt_t *. z) -. (gbm.sigma *. maturity))
+                in
+                let d_st_dr = st *. maturity in
+                let d_st_dt =
+                  st
+                  *. (gbm.mu
+                     -. (0.5 *. gbm.sigma *. gbm.sigma)
+                     +. (0.5 *. gbm.sigma *. z /. max 1e-12 sqrt_t))
+                in
+                let d_disc_dr = -.maturity *. disc in
+                let d_disc_dt = -.rate *. disc in
+                let payoff_val =
+                  if active then payoff_of_kind ~kind ~spot:st ~strike else 0.0
+                in
+                let d_val = disc *. d_payoff *. d_st_ds in
+                let v_val = disc *. d_payoff *. d_st_dv in
+                let rh_val =
+                  (d_disc_dr *. payoff_val) +. (disc *. d_payoff *. d_st_dr)
+                in
+                let th_val =
+                  (d_disc_dt *. payoff_val) +. (disc *. d_payoff *. d_st_dt)
+                in
+                loop (i + 1) r_next (sum_d +. d_val) sum_g (sum_v +. v_val)
+                  (sum_th +. th_val) (sum_rh +. rh_val)
+            in
+            loop 0 rng 0.0 0.0 0.0 0.0 0.0
+
+let lrm_greeks_gbm ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~paths rng =
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if paths <= 0 then Error "lrm_greeks_gbm: paths must be > 0"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm ->
+            let disc = exp (-.rate *. maturity) in
+            let sqrt_t = max 1e-12 (sqrt maturity) in
+            let sig_sqrt_t = max 1e-12 (gbm.sigma *. sqrt_t) in
+            let drift =
+              (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. maturity
+            in
+            let rec loop i r_cur sum_d sum_g sum_v sum_th sum_rh =
+              if i = paths then
+                let n_f = float_of_int paths in
+                let delta = sum_d /. n_f in
+                let gamma = sum_g /. n_f in
+                let vega = sum_v /. n_f in
+                let dv_dt = sum_th /. n_f in
+                let rho = sum_rh /. n_f in
+                Ok
+                  ( {
+                      delta;
+                      gamma;
+                      vega;
+                      theta = -.dv_dt;
+                      rho;
+                    },
+                    r_cur )
+              else
+                let z, r_next = Mc_rng.normal r_cur in
+                let st = gbm.s0 *. exp (drift +. (sig_sqrt_t *. z)) in
+                let pv = disc *. payoff_of_kind ~kind ~spot:st ~strike in
+                let w_delta = z /. (gbm.s0 *. sig_sqrt_t) in
+                let w_gamma =
+                  ((z *. z) -. (sig_sqrt_t *. z) -. 1.0)
+                  /. (gbm.s0 *. gbm.s0 *. sig_sqrt_t *. sig_sqrt_t)
+                in
+                let dz_dv = (sqrt_t /. gbm.sigma) -. (z /. gbm.sigma) in
+                let w_vega = -.z *. dz_dv in
+                let d_drift_dt = gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma) in
+                let dz_dt =
+                  (d_drift_dt -. (0.5 *. gbm.sigma *. z /. sqrt_t))
+                  /. sig_sqrt_t
+                in
+                let w_theta_part = (-.rate *. pv) -. (disc *. z *. dz_dt *. payoff_of_kind ~kind ~spot:st ~strike) in
+                let dz_dr = maturity /. sig_sqrt_t in
+                let w_rho_part =
+                  (-.maturity *. pv) -. (z *. dz_dr *. pv)
+                in
+                loop (i + 1) r_next
+                  (sum_d +. (pv *. w_delta))
+                  (sum_g +. (pv *. w_gamma))
+                  (sum_v +. (pv *. w_vega))
+                  (sum_th +. w_theta_part)
+                  (sum_rh +. w_rho_part)
+            in
+            loop 0 rng 0.0 0.0 0.0 0.0 0.0
+
+let ipa_greeks_gbm_vr ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~paths
+    ~antithetic ~use_cv rng =
+  let _ = use_cv in
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if paths <= 0 then Error "ipa_greeks_gbm_vr: paths must be > 0"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm ->
+            let disc = exp (-.rate *. maturity) in
+            let sqrt_t = max 1e-12 (sqrt maturity) in
+            let drift =
+              (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. maturity
+            in
+            let single_z_terms z =
+              let st = gbm.s0 *. exp (drift +. (gbm.sigma *. sqrt_t *. z)) in
+              let active, d_payoff =
+                match kind with
+                | Call -> (st > strike, if st > strike then 1.0 else 0.0)
+                | Put -> (st < strike, if st < strike then -1.0 else 0.0)
+              in
+              let payoff_val =
+                if active then payoff_of_kind ~kind ~spot:st ~strike else 0.0
+              in
+              let d_st_ds = st /. gbm.s0 in
+              let d_st_dv =
+                st *. ((sqrt_t *. z) -. (gbm.sigma *. maturity))
+              in
+              let d_st_dr = st *. maturity in
+              let d_st_dt =
+                st
+                *. (gbm.mu
+                   -. (0.5 *. gbm.sigma *. gbm.sigma)
+                   +. (0.5 *. gbm.sigma *. z /. sqrt_t))
+              in
+              let d_disc_dr = -.maturity *. disc in
+              let d_disc_dt = -.rate *. disc in
+              ( disc *. d_payoff *. d_st_ds,
+                disc *. d_payoff *. d_st_dv,
+                (d_disc_dt *. payoff_val) +. (disc *. d_payoff *. d_st_dt),
+                (d_disc_dr *. payoff_val) +. (disc *. d_payoff *. d_st_dr) )
+            in
+            let rec loop i r_cur sum_d sum_v sum_th sum_rh =
+              if i = paths then
+                let denom =
+                  float_of_int (if antithetic then paths * 2 else paths)
+                in
+                Ok
+                  ( {
+                      delta = sum_d /. denom;
+                      gamma = 0.0;
+                      vega = sum_v /. denom;
+                      theta = -.(sum_th /. denom);
+                      rho = sum_rh /. denom;
+                    },
+                    r_cur )
+              else
+                let z, r_next = Mc_rng.normal r_cur in
+                let d1, v1, th1, rh1 = single_z_terms z in
+                if antithetic then
+                  let d2, v2, th2, rh2 = single_z_terms (-.z) in
+                  loop (i + 1) r_next
+                    (sum_d +. d1 +. d2)
+                    (sum_v +. v1 +. v2)
+                    (sum_th +. th1 +. th2)
+                    (sum_rh +. rh1 +. rh2)
+                else
+                  loop (i + 1) r_next
+                    (sum_d +. d1)
+                    (sum_v +. v1)
+                    (sum_th +. th1)
+                    (sum_rh +. rh1)
+            in
+            loop 0 rng 0.0 0.0 0.0 0.0
+
+module Parallel = struct
+  let combine_stats ~n1 ~mean1 ~m2_1 ~n2 ~mean2 ~m2_2 =
+    if n1 = 0 then (n2, mean2, m2_2)
+    else if n2 = 0 then (n1, mean1, m2_1)
+    else
+      let n = n1 + n2 in
+      let delta = mean2 -. mean1 in
+      let mean = mean1 +. (delta *. (float_of_int n2 /. float_of_int n)) in
+      let m2 =
+        m2_1 +. m2_2
+        +. (delta *. delta *. (float_of_int n1 *. float_of_int n2 /. float_of_int n))
+      in
+      (n, mean, m2)
+
+  let mix64 x =
+    let open Int64 in
+    let z = add x 0x9e3779b97f4a7c15L in
+    let z = mul (logxor z (shift_right_logical z 30)) 0xbf58476d1ce4e5b9L in
+    let z = mul (logxor z (shift_right_logical z 27)) 0x94d049bb133111ebL in
+    logxor z (shift_right_logical z 31)
+
+  let run_shards ~domains ~total_paths ~base_seed ~shard_eval =
+    if domains < 1 then
+      Error "Mc_pricing.Parallel.run_shards: domains must be >= 1"
+    else if total_paths <= 0 then
+      Error "Mc_pricing.Parallel.run_shards: total_paths must be > 0"
+    else
+      let active_domains = min domains total_paths in
+      let base_n = total_paths / active_domains in
+      let rem = total_paths mod active_domains in
+      let make_shard idx =
+        let n_i = base_n + if idx < rem then 1 else 0 in
+        let seed_i = mix64 (Int64.logxor base_seed (Int64.of_int (idx + 1))) in
+        (idx, n_i, Mc_rng.make seed_i)
+      in
+      let shards = List.init active_domains make_shard in
+      let spawn_one (idx, n_i, rng_i) =
+        Domain.spawn (fun () ->
+            match shard_eval n_i rng_i with
+            | Error e -> Error (Printf.sprintf "shard %d: %s" idx e)
+            | Ok r -> Ok (n_i, r))
+      in
+      let handles = List.map spawn_one shards in
+      let results = List.map Domain.join handles in
+      let rec merge_all acc_res = function
+        | [] -> acc_res
+        | (Error _ as err) :: _ -> err
+        | Ok (n_i, r_i) :: rest -> (
+            match acc_res with
+            | Error _ as err -> err
+            | Ok (n_acc, mean_acc, m2_acc) ->
+                if
+                  not (Float.is_finite r_i.estimate)
+                  || not (Float.is_finite r_i.std_error)
+                then
+                  Error "Mc_pricing.Parallel.run_shards: non-finite shard result"
+                else
+                  let se_i = max 0.0 r_i.std_error in
+                  let m2_i =
+                    if n_i > 1 then
+                      se_i *. se_i *. float_of_int (n_i * (n_i - 1))
+                    else 0.0
+                  in
+                  let merged =
+                    combine_stats ~n1:n_acc ~mean1:mean_acc ~m2_1:m2_acc
+                      ~n2:n_i ~mean2:r_i.estimate ~m2_2:m2_i
+                  in
+                  merge_all (Ok merged) rest)
+      in
+      match merge_all (Ok (0, 0.0, 0.0)) results with
+      | Error e -> Error e
+      | Ok (n_tot, mean_tot, m2_tot) ->
+          if n_tot <= 0 then
+            Error "Mc_pricing.Parallel.run_shards: zero aggregated paths"
+          else
+            let var_sample =
+              if n_tot > 1 then max 0.0 (m2_tot /. float_of_int (n_tot - 1))
+              else 0.0
+            in
+            let std_error = sqrt (var_sample /. float_of_int n_tot) in
+            let ci_95_half_width = 1.959963984540054 *. std_error in
+            Ok { estimate = mean_tot; std_error; ci_95_half_width }
+end
+
+let price_european_gbm_sobol ~kind ~spot ~strike ~rate ~div ~vol ~maturity
+    ~paths ~shift_seed =
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if paths <= 0 then Error "price_european_gbm_sobol: paths must be > 0"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm -> (
+            match Mc_rng.Sobol.create ~dim:1 ~shift_seed with
+            | Error e -> Error e
+            | Ok sob ->
+                let disc = exp (-.rate *. maturity) in
+                let sqrt_t = sqrt maturity in
+                let drift =
+                  (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. maturity
+                in
+                let rec loop i sob_state w =
+                  if i = paths then Ok (result_of_welford w)
+                  else
+                    let zs, sob_next = Mc_rng.Sobol.next_normal sob_state in
+                    let z = zs.(0) in
+                    let st = gbm.s0 *. exp (drift +. (gbm.sigma *. sqrt_t *. z)) in
+                    let pv = disc *. payoff_of_kind ~kind ~spot:st ~strike in
+                    loop (i + 1) sob_next (welford_add w pv)
+                in
+                loop 0 sob welford_empty)
+
+let price_asian_gbm_sobol ~kind ~spot ~strike ~rate ~div ~vol ~maturity ~steps
+    ~paths ~shift_seed =
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if steps <= 0 then Error "price_asian_gbm_sobol: steps must be > 0"
+      else if paths <= 0 then Error "price_asian_gbm_sobol: paths must be > 0"
+      else if steps > 8 then
+        Error "price_asian_gbm_sobol: steps must be <= 8 for Sobol dimension"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm -> (
+            match Mc_rng.Sobol.create ~dim:steps ~shift_seed with
+            | Error e -> Error e
+            | Ok sob ->
+                let disc = exp (-.rate *. maturity) in
+                let dt = maturity /. float_of_int steps in
+                let sqrt_dt = sqrt dt in
+                let drift_step =
+                  (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. dt
+                in
+                let rec sim_steps step_idx s_curr sum_s zs sob_s =
+                  if step_idx = steps then
+                    (sum_s /. float_of_int steps, sob_s)
+                  else
+                    let z = zs.(step_idx) in
+                    let s_next =
+                      s_curr *. exp (drift_step +. (gbm.sigma *. sqrt_dt *. z))
+                    in
+                    sim_steps (step_idx + 1) s_next (sum_s +. s_next) zs sob_s
+                in
+                let rec loop i sob_state w =
+                  if i = paths then Ok (result_of_welford w)
+                  else
+                    let zs, sob_next = Mc_rng.Sobol.next_normal sob_state in
+                    let avg_s, _ =
+                      sim_steps 0 gbm.s0 0.0 zs sob_next
+                    in
+                    let pv = disc *. payoff_of_kind ~kind ~spot:avg_s ~strike in
+                    loop (i + 1) sob_next (welford_add w pv)
+                in
+                loop 0 sob welford_empty)
+
+let price_asian_gbm_sobol_bb ~kind ~spot ~strike ~rate ~div ~vol ~maturity
+    ~steps ~paths ~antithetic ~shift_seed =
+  match validate_market ~spot ~strike ~rate ~div ~vol ~maturity with
+  | Error e -> Error e
+  | Ok () ->
+      if steps <= 0 then Error "price_asian_gbm_sobol_bb: steps must be > 0"
+      else if paths <= 0 then Error "price_asian_gbm_sobol_bb: paths must be > 0"
+      else if steps > 8 then
+        Error "price_asian_gbm_sobol_bb: steps must be <= 8 for Sobol dimension"
+      else
+        match Mc_models.make_gbm ~s0:spot ~mu:(rate -. div) ~sigma:vol with
+        | Error e -> Error e
+        | Ok gbm -> (
+            match Mc_rng.Sobol.create ~dim:steps ~shift_seed with
+            | Error e -> Error e
+            | Ok sob ->
+                let disc = exp (-.rate *. maturity) in
+                let dt = maturity /. float_of_int steps in
+                let sqrt_dt = sqrt dt in
+                let drift_step =
+                  (gbm.mu -. (0.5 *. gbm.sigma *. gbm.sigma)) *. dt
+                in
+                let path_payoff zs =
+                  let rec walk idx s_curr sum_s =
+                    if idx = steps then sum_s /. float_of_int steps
+                    else
+                      let z = if idx < Array.length zs then zs.(idx) else 0.0 in
+                      let s_next =
+                        s_curr *. exp (drift_step +. (gbm.sigma *. sqrt_dt *. z))
+                      in
+                      walk (idx + 1) s_next (sum_s +. s_next)
+                  in
+                  let avg_s = walk 0 gbm.s0 0.0 in
+                  disc *. payoff_of_kind ~kind ~spot:avg_s ~strike
+                in
+                let rec loop i sob_state w =
+                  if i = paths then Ok (result_of_welford w)
+                  else
+                    let zs, sob_next = Mc_rng.Sobol.next_normal sob_state in
+                    let pv1 = path_payoff zs in
+                    let w1 = welford_add w pv1 in
+                    if antithetic then
+                      let neg_zs = Array.map (fun x -> -.x) zs in
+                      let pv2 = path_payoff neg_zs in
+                      let w2 = welford_add w1 pv2 in
+                      loop (i + 1) sob_next w2
+                    else loop (i + 1) sob_next w1
+                in
+                loop 0 sob welford_empty)

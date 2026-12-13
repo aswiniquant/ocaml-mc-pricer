@@ -100,3 +100,159 @@ let normal (rng : t) : float * t =
 let normal_antithetic (rng : t) : (float * float) * t =
   let z, rng' = normal rng in
   ((z, -.z), rng')
+
+module Sobol = struct
+  type t = {
+    dim : int;
+    index : int;
+    gray_state : int64 array;
+    shifts : float array;
+  }
+
+  let dir_table : int64 array array =
+    [|
+      [| 0x80000000L; 0x40000000L; 0x20000000L; 0x10000000L; 0x08000000L; 0x04000000L; 0x02000000L; 0x01000000L |];
+      [| 0x80000000L; 0xc0000000L; 0xa0000000L; 0xf0000000L; 0x88000000L; 0xc4000000L; 0xa2000000L; 0xf1000000L |];
+      [| 0x80000000L; 0x40000000L; 0xe0000000L; 0x70000000L; 0x38000000L; 0x9c000000L; 0x4e000000L; 0x27000000L |];
+      [| 0x80000000L; 0xc0000000L; 0x60000000L; 0xb0000000L; 0xd8000000L; 0xec000000L; 0xf6000000L; 0xfb000000L |];
+      [| 0x80000000L; 0x40000000L; 0x20000000L; 0x90000000L; 0xc8000000L; 0xe4000000L; 0xf2000000L; 0x79000000L |];
+      [| 0x80000000L; 0xc0000000L; 0xa0000000L; 0x50000000L; 0x28000000L; 0x14000000L; 0x8a000000L; 0xc5000000L |];
+      [| 0x80000000L; 0x40000000L; 0xe0000000L; 0x30000000L; 0x98000000L; 0xcc000000L; 0xe6000000L; 0x73000000L |];
+      [| 0x80000000L; 0xc0000000L; 0x20000000L; 0x10000000L; 0x88000000L; 0x44000000L; 0xa2000000L; 0x51000000L |];
+    |]
+
+  let two_pow_32 = 4294967296.0
+
+  let trailing_zeros_int n =
+    let rec tz x c =
+      if x land 1 = 1 then c else tz (x lsr 1) (c + 1)
+    in
+    tz n 0
+
+  let create ~dim ~shift_seed =
+    if dim < 1 || dim > 8 then Error "Mc_rng.Sobol.create: dim must be in 1..8"
+    else
+      let shifts =
+        match shift_seed with
+        | None -> Array.make dim 0.0
+        | Some seed ->
+            let rec fill i rng arr =
+              if i = dim then arr
+              else
+                let u, rng' = uniform_01 rng in
+                arr.(i) <- u;
+                fill (i + 1) rng' arr
+            in
+            fill 0 (make seed) (Array.make dim 0.0)
+      in
+      Ok
+        {
+          dim;
+          index = 0;
+          gray_state = Array.make dim 0L;
+          shifts;
+        }
+
+  let wrap_unit x =
+    let r = x -. floor x in
+    if r >= 1.0 then 0.0 else if r < 0.0 then r +. 1.0 else r
+
+  let next t =
+    let u_out = Array.make t.dim 0.0 in
+    if t.index = 0 then (
+      for d = 0 to t.dim - 1 do
+        u_out.(d) <- wrap_unit t.shifts.(d)
+      done;
+      (u_out, { t with index = 1 })
+    ) else
+      let bit = min 7 (trailing_zeros_int t.index) in
+      let next_gray = Array.make t.dim 0L in
+      for d = 0 to t.dim - 1 do
+        let g = Int64.logxor t.gray_state.(d) dir_table.(d).(bit) in
+        next_gray.(d) <- g;
+        let u_raw = Int64.to_float (Int64.logand g 0xffffffffL) /. two_pow_32 in
+        u_out.(d) <- wrap_unit (u_raw +. t.shifts.(d))
+      done;
+      (u_out, { t with index = t.index + 1; gray_state = next_gray })
+
+  let norm_ppf p =
+    let p_clamped =
+      if p <= 1e-15 then 1e-15
+      else if p >= 1.0 -. 1e-15 then 1.0 -. 1e-15
+      else p
+    in
+    let a =
+      [|
+        -3.969683028665376e+01;
+        2.209460984245205e+02;
+        -2.759285104469687e+02;
+        1.383577518672690e+02;
+        -3.066479806614716e+01;
+        2.506628277459239e+00;
+      |]
+    in
+    let b =
+      [|
+        -5.447609879822406e+01;
+        1.615858368580409e+02;
+        -1.556989798598866e+02;
+        6.680131188771972e+01;
+        -1.328068155288572e+01;
+      |]
+    in
+    let c =
+      [|
+        -7.784894002430293e-03;
+        -3.223964580411365e-01;
+        -2.400758277161838e+00;
+        -2.549732539343734e+00;
+        4.374664141464968e+00;
+        2.938163982698783e+00;
+      |]
+    in
+    let d =
+      [|
+        7.784695709041462e-03;
+        3.224671290700398e-01;
+        2.445134137142996e+00;
+        3.754408661907416e+00;
+      |]
+    in
+    let horner_5 coeff x =
+      let t1 = (coeff.(0) *. x) +. coeff.(1) in
+      let t2 = (t1 *. x) +. coeff.(2) in
+      let t3 = (t2 *. x) +. coeff.(3) in
+      let t4 = (t3 *. x) +. coeff.(4) in
+      (t4 *. x) +. coeff.(5)
+    in
+    let horner_4_den coeff x =
+      let t1 = (coeff.(0) *. x) +. coeff.(1) in
+      let t2 = (t1 *. x) +. coeff.(2) in
+      let t3 = (t2 *. x) +. coeff.(3) in
+      (t3 *. x) +. 1.0
+    in
+    let horner_5_den coeff x =
+      let t1 = (coeff.(0) *. x) +. coeff.(1) in
+      let t2 = (t1 *. x) +. coeff.(2) in
+      let t3 = (t2 *. x) +. coeff.(3) in
+      let t4 = (t3 *. x) +. coeff.(4) in
+      (t4 *. x) +. 1.0
+    in
+    let plow = 0.02425 in
+    let phigh = 1.0 -. plow in
+    if p_clamped < plow then
+      let q = sqrt (-2.0 *. log p_clamped) in
+      horner_5 c q /. horner_4_den d q
+    else if p_clamped > phigh then
+      let q = sqrt (-2.0 *. log (1.0 -. p_clamped)) in
+      -.(horner_5 c q /. horner_4_den d q)
+    else
+      let q = p_clamped -. 0.5 in
+      let r = q *. q in
+      (q *. horner_5 a r) /. horner_5_den b r
+
+  let next_normal t =
+    let u, t' = next t in
+    let z = Array.map norm_ppf u in
+    (z, t')
+end
