@@ -2,6 +2,8 @@
 
 Institutional-grade stochastic simulation, derivatives pricing, portfolio tail-risk analytics, and deterministic reporting in OCaml.
 
+---
+
 ## Quantitative Scope & Domain Capabilities
 
 * **Stochastic Models (`Mc_models`)**: Factorized `PROCESS` signatures, validated parameter records, and allocation-light path folding across Geometric Brownian Motion (GBM), Heston stochastic volatility, and Merton jump-diffusion dynamics.
@@ -13,17 +15,20 @@ Institutional-grade stochastic simulation, derivatives pricing, portfolio tail-r
 * **Portfolio Tail Risk (`Mc_risk`)**: Multi-leg P&L aggregation (`combine_pnl`), loss-magnitude conversion, and empirical quantile Value-at-Risk (VaR) and Expected Shortfall (Tail CVaR).
 * **Structured Reporting & CLI (`Mc_report` & `bin/main.ml`)**: Deterministic JSON (`to_json`), CSV (`to_csv`), and terminal summary (`format_summary`) outputs with strict validation and CLI flags (`--format text|json|csv`, `--confidence FLOAT`, `--out FILE`).
 
+---
+
 ## Engineering Architecture
 
-```text
-ocaml-mc-pricer/
-├── rng/      # Mc_rng: SplitMix64, stream split/combine, normal & Sobol QMC
-├── models/   # Mc_models: PROCESS signatures, validated params, trajectory folding
-├── pricing/  # Mc_pricing: Black-Scholes, implied vol, variance reduction, CRN Greeks
-├── risk/     # Mc_risk: portfolio P&L combination, empirical VaR & Expected Shortfall
-├── report/   # Mc_report: validated text, JSON, and CSV report formatters
-├── bin/      # ocaml-mc-pricer CLI: pricing benchmarks, risk metrics & report export
-└── test/     # Automated unit and CLI integration test suites (dune runtest)
+```mermaid
+flowchart LR
+    RNG["Mc_rng<br/>SplitMix64, split/combine,<br/>normal & Sobol QMC"] --> MOD["Mc_models<br/>PROCESS signatures,<br/>GBM / Heston / Merton"]
+    MOD --> PRC["Mc_pricing<br/>Black-Scholes, implied vol,<br/>variance reduction, CRN Greeks"]
+    PRC --> RSK["Mc_risk<br/>combine_pnl, empirical<br/>VaR & Expected Shortfall"]
+    RSK --> RPT["Mc_report<br/>to_json, to_csv,<br/>format_summary"]
+    RPT --> CLI["bin/main.ml CLI<br/>--format, --confidence, --out"]
+```
+
+---
 
 ## Systems & Quality Standards
 
@@ -33,7 +38,9 @@ ocaml-mc-pricer/
 
 * Deterministic Reproducibility & Testing: Explicit RNG state threading and automated unit + CLI integration checks verified via dune runtest.
 
-### Build, Test & CLI Verification Flow
+---
+
+## Build, Test & CLI Verification Flow
 
 ```mermaid
 flowchart TD
@@ -42,7 +49,9 @@ flowchart TD
     TST --> CLI["ocaml-mc-pricer CLI<br/>--format text|json|csv, --confidence, --out"]
 ```
 
-### Sample JSON Output
+---
+
+## Sample JSON Output
 
 ```json
 {
@@ -58,17 +67,25 @@ flowchart TD
 }
 ```
 
+---
+
 ## Build, Test, and CLI Usage
 
-# Build both development (strict warnings) and release (-O3) profiles
+### Build both development (strict warnings) and release (-O3) profiles
+```bash
 dune build --profile=dev
 dune build --profile=release
+```
 
-# Run unit and CLI integration tests
+### Run unit and CLI integration tests
+```bash
 dune runtest
+```
 
-# Run CLI in text (default), JSON, or CSV export modes
+### Run CLI in text (default), JSON, or CSV export modes
+```bash
 dune exec ocaml-mc-pricer -- --format text
 dune exec ocaml-mc-pricer -- --format json
+```
 dune exec ocaml-mc-pricer -- --format csv --confidence 0.99 --out risk_report.csv
 
