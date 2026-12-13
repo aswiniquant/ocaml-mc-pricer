@@ -115,6 +115,20 @@ let () =
              ~needle:"label,price,std_err,confidence,var_loss,es_loss,sample_count")
       then failwith "CLI csv file missing header";
       if not (contains_substring ~haystack:csv_content ~needle:",0.99,") then
-        failwith "CLI csv file missing confidence 0.99");
+        failwith "CLI csv file missing confidence 0.99";
+
+      let status_bad_fmt, _ =
+        run_cmd_capture
+          (Printf.sprintf "%s --format xml" (Filename.quote bin_path))
+      in
+      if status_bad_fmt = Unix.WEXITED 0 then
+        failwith "expected invalid --format to exit non-zero";
+
+      let status_bad_conf, _ =
+        run_cmd_capture
+          (Printf.sprintf "%s --format json --confidence 1.5" (Filename.quote bin_path))
+      in
+      if status_bad_conf = Unix.WEXITED 0 then
+        failwith "expected out-of-range --confidence to exit non-zero");
 
   print_endline "test_mc_report: ok"
