@@ -86,6 +86,6 @@ dune runtest
 ```bash
 dune exec ocaml-mc-pricer -- --format text
 dune exec ocaml-mc-pricer -- --format json
-```
 dune exec ocaml-mc-pricer -- --format csv --confidence 0.99 --out risk_report.csv
-
+```
+---
