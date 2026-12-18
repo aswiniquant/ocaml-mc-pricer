@@ -1,3 +1,5 @@
+[![CI](https://github.com/aswiniquant/ocaml-mc-pricer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aswiniquant/ocaml-mc-pricer/actions/workflows/ci.yml)
+
 # `ocaml-mc-pricer`
 
 Institutional-grade stochastic simulation, derivatives pricing, portfolio tail-risk analytics, and deterministic reporting in OCaml.
