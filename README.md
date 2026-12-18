@@ -1,3 +1,22 @@
+![Standard Error Convergence](docs/assets/mc_convergence.png)
+
+| Estimator | Convergence Rate | Variance Reduction | Notes |
+| --- | --- | --- | --- |
+| Standard MC | $O(1/\sqrt{N})$ | `1.0x` baseline | Seeded reproducible paths |
+| Antithetic Variates | $O(1/\sqrt{N})$ | ~`3x`–`8x` | Odd/even symmetry pairing |
+| Control Variates | $O(1/\sqrt{N})$ | ~`10x`+ | Analytical European payoff anchor |
+
+<details>
+<summary>CLI &amp; verification snapshot</summary>
+
+```text
+$ opam exec -- dune runtest
+$ opam exec -- dune exec ocaml-mc-pricer -- --format json
+{"label": "gbm_call_basket_5beef33", "price": 8.943649458, "std_err": 0.02339324109, "risk": {"confidence": 0.95, "var_loss": 11, "es_loss": 11, "sample_count": 10000}}
+```
+
+</details>
+
 [![CI](https://github.com/aswiniquant/ocaml-mc-pricer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aswiniquant/ocaml-mc-pricer/actions/workflows/ci.yml)
 
 # `ocaml-mc-pricer`
